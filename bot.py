@@ -1,52 +1,136 @@
 import os
+import json
 import requests
-import time
 
-TOKEN = os.environ["TELEGRAM_TOKEN"]
-BASE = f"https://api.telegram.org/bot{TOKEN}"
+TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
+PINNFEED_API_KEY = os.environ["PINNFEED_API_KEY"]
 
-def get_updates(offset=None):
-    response = requests.get(
-        BASE + "/getUpdates",
-        params={"timeout": 10, "offset": offset},
-        timeout=15
+TG = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
+PF = "https://pinnfeed.io/v1/drops"
+STATE_FILE = "state.json"
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"offset": 0, "chat_id": None, "sent": []}
+
+
+def save_state(state):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+
+
+def telegram(method, payload=None):
+    r = requests.post(
+        f"{TG}/{method}",
+        json=payload or {},
+        timeout=20
     )
-    response.raise_for_status()
-    return response.json()
+    r.raise_for_status()
+    return r.json()
+
 
 def send_message(chat_id, text):
-    requests.post(
-        BASE + "/sendMessage",
-        json={"chat_id": chat_id, "text": text},
+    telegram("sendMessage", {
+        "chat_id": chat_id,
+        "text": text
+    })
+
+
+def get_updates(offset):
+    r = requests.get(
+        f"{TG}/getUpdates",
+        params={"offset": offset, "timeout": 5},
         timeout=15
-    ).raise_for_status()
+    )
+    r.raise_for_status()
+    return r.json().get("result", [])
+
+
+def get_drops():
+    r = requests.get(
+        PF,
+        headers={"x-api-key": PINNFEED_API_KEY},
+        params={
+            "sport": "soccer,basketball",
+            "minutes": 15,
+            "min_pct": 5,
+            "limit": 100
+        },
+        timeout=25
+    )
+    r.raise_for_status()
+    return r.json().get("drops", [])
+
 
 def main():
-    offset = None
+    state = load_state()
+    offset = state.get("offset", 0)
+    chat_id = state.get("chat_id")
 
-    try:
-        data = get_updates(offset)
+    # Telegram /start komutlarını işle
+    updates = get_updates(offset)
 
-        for update in data.get("result", []):
-            offset = update["update_id"] + 1
+    for update in updates:
+        state["offset"] = update["update_id"] + 1
 
-            message = update.get("message", {})
-            chat_id = message.get("chat", {}).get("id")
-            text = message.get("text", "")
+        msg = update.get("message", {})
+        text = msg.get("text", "")
+        cid = msg.get("chat", {}).get("id")
 
-            if chat_id and text == "/start":
-                send_message(
-                    chat_id,
-                    "📡 Oran Radar Türkiye'ye hoş geldin!\n\n"
-                    "Telegram bağlantısı başarılı.\n"
-                    "Oran alarm sistemi hazırlanıyor."
-                )
+        if cid and text == "/start":
+            chat_id = cid
+            state["chat_id"] = cid
+            send_message(
+                cid,
+                "📡 Oran Radar Türkiye aktif!\n"
+                "Futbol ve basketbol oran düşüşlerini takip edeceğim."
+            )
 
-        if offset is not None:
-            get_updates(offset)
+    if not chat_id:
+        print("Telegram'da botuna /start gönder.")
+        save_state(state)
+        return
 
-    except Exception as e:
-        print("Hata:", e)
+    drops = get_drops()
+    sent = set(state.get("sent", []))
+
+    for d in drops:
+        key = "|".join(str(d.get(k, "")) for k in [
+            "eventId", "marketId", "outcome", "from", "to", "movedAt"
+        ])
+
+        if key in sent:
+            continue
+
+        home = d.get("home") or "Ev sahibi"
+        away = d.get("away") or "Deplasman"
+        sport = d.get("sport", "Spor")
+        outcome = d.get("outcome", "Seçim")
+        old = d.get("from", "?")
+        new = d.get("to", "?")
+        pct = d.get("dropPct", 0)
+        live = "Canlı" if d.get("live") else "Maç önü"
+
+        message = (
+            f"📉 ORAN DÜŞÜŞÜ\n\n"
+            f"🏟 {home} - {away}\n"
+            f"🏅 {sport} | {live}\n"
+            f"🎯 {d.get('market', 'Market')} / {outcome}\n"
+            f"⬇️ {old} → {new}\n"
+            f"📊 Düşüş: %{pct}"
+        )
+
+        send_message(chat_id, message)
+        sent.add(key)
+
+    state["sent"] = list(sent)[-500:]
+    save_state(state)
+    print(f"Tarama tamamlandı. API düşüş sayısı: {len(drops)}")
+
 
 if __name__ == "__main__":
     main()

@@ -1,3 +1,4 @@
+
 name: Oran Radar Türkiye
 
 on:
@@ -11,7 +12,7 @@ permissions:
 jobs:
   oran-tarama:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
 
     steps:
       - name: Repo indir
@@ -22,7 +23,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Gerekli paketleri kur
+      - name: Paketleri kur
         run: pip install requests
 
       - name: Botu çalıştır
@@ -30,3 +31,11 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           PINNFEED_API_KEY: ${{ secrets.PINNFEED_API_KEY }}
         run: python bot.py
+
+      - name: Durumu kaydet
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || git commit -m "Update bot state"
+          git push
